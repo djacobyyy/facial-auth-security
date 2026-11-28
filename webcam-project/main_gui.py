@@ -41,16 +41,6 @@ class FaceGUI:
         self.attempt_id = 0
         self.last_auto_log = 0.0
         self.sender = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        self.receiver = None
-        try:
-            self.receiver = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            self.receiver.bind(UDP_ADDRESS)
-            self.receiver.setblocking(False)
-        except OSError as exc:
-            if self.receiver:
-                self.receiver.close()
-            self.receiver = None
-            messagebox.showwarning("UDP listener", f"Could not bind UDP port 5005: {exc}\nOutgoing UDP logging will still work if another listener is using the port.")
 
         top = ttk.Frame(root, padding=12)
         top.pack(fill="x")
@@ -185,13 +175,6 @@ class FaceGUI:
                                   f"{result['identity'] or 'Unknown'} score={result['similarity']:.3f}")
             except OSError as exc:
                 self.append_event(f"UDP send failed: {exc}")
-        # Drain packets so loopback listener does not accumulate unread datagrams.
-        if self.receiver:
-            while True:
-                try:
-                    self.receiver.recvfrom(65535)
-                except (BlockingIOError, OSError):
-                    break
         self.status.set(f"Logged attempt #{self.attempt_id} via UDP :5005")
 
     def tick(self):
@@ -251,8 +234,6 @@ class FaceGUI:
     def close(self):
         self.stop()
         self.sender.close()
-        if self.receiver:
-            self.receiver.close()
         self.root.destroy()
 
 
