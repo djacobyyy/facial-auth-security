@@ -1,0 +1,1 @@
+{"timestamp":"2026-11-28T15:45:45.057552-08:00","event":"suspicious_authentication_activity","user":"root","rule":"repeated_failed_authentication","failure_count":3,"window_seconds":30}

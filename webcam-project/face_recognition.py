@@ -29,10 +29,6 @@ if not enrolled:
 
 print("Enrolled people:", ", ".join(enrolled))
 
-receiver = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-receiver.bind(("127.0.0.1", 5005))
-receiver.settimeout(1)
-
 sender = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 camera = cv2.VideoCapture(0)
 cv2.namedWindow("Multi-person recognition", cv2.WINDOW_NORMAL)
@@ -134,12 +130,6 @@ try:
                 sender.sendto(
                     message.encode("utf-8"), ("127.0.0.1", 5005)
                 )
-
-                try:
-                    receiver.recvfrom(65535)
-                except socket.timeout:
-                    print("Local receiver timed out; check capture.")
-
                 print(message)
 
         if key == ord("q"):
@@ -147,5 +137,4 @@ try:
 finally:
     camera.release()
     sender.close()
-    receiver.close()
     cv2.destroyAllWindows()

@@ -28,3 +28,19 @@ python main_gui.py
 ```
 
 The GUI and standalone recognition script read enrollments from `faces/`. Both enrollment scripts save there. The YuNet and SFace models are loaded from `models/`.
+
+## Security monitor
+
+Start the UDP monitor before the GUI so it can receive events on port `5005`:
+
+```powershell
+py security_monitor.py
+```
+
+In a second terminal, start the GUI, for example:
+
+```powershell
+py main_gui_account.py
+```
+
+The monitor writes authentication events, suspicious activity, and rebuilt statistics to `logs/`. It is the only project script that listens on UDP port `5005`; the GUI and standalone demos only send events.
