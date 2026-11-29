@@ -1,18 +1,18 @@
 {
   "overall": {
-    "total_attempts": 7,
+    "total_attempts": 11,
     "successful_attempts": 4,
-    "failed_attempts": 3,
-    "success_rate": 0.5714,
-    "failure_rate": 0.4286
+    "failed_attempts": 7,
+    "success_rate": 0.3636,
+    "failure_rate": 0.6364
   },
   "users": {
     "root": {
-      "total_attempts": 7,
+      "total_attempts": 11,
       "successful_attempts": 4,
-      "failed_attempts": 3,
-      "success_rate": 0.5714,
-      "failure_rate": 0.4286
+      "failed_attempts": 7,
+      "success_rate": 0.3636,
+      "failure_rate": 0.6364
     }
   }
 }

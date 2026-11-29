@@ -14,6 +14,7 @@ from tkinter import ttk, messagebox
 import cv2
 import numpy as np
 from PIL import Image, ImageTk
+from liveness import LivenessDetector
 
 BASE = Path(__file__).resolve().parent
 MODELS = BASE / "models"
@@ -30,6 +31,7 @@ class FaceGUI:
         root.minsize(860, 650)
         self.detector = cv2.FaceDetectorYN.create(str(MODELS / "yunet.onnx"), "", (320, 320), 0.9)
         self.recognizer = cv2.FaceRecognizerSF.create(str(MODELS / "sface.onnx"), "")
+        self.liveness_detector = LivenessDetector(MODELS / "MiniFASNetV2.onnx")
         self.enrolled = {}
         self.load_faces()
         self.cap = None
@@ -200,13 +202,33 @@ class FaceGUI:
                                     cv2.FaceRecognizerSF_FR_COSINE)) for name, ref in self.enrolled.items()}
                                 best_name = max(scores, key=scores.get)
                                 score = scores[best_name]
-                                recognized = score >= THRESHOLD
-                                identity = best_name if recognized else None
-                                label = f"{identity or 'Unknown'} | {score:.3f}"
-                                color = (0, 255, 0) if recognized else (0, 0, 255)
+                                recognition_pass = score >= THRESHOLD
+                                is_live, liveness_score = self.liveness_detector.predict(
+                                    frame, (x, y, fw, fh)
+                                )
+                                liveness_pass = is_live
+                                authenticated = recognition_pass and liveness_pass
+                                result = (
+                                    "spoof" if not liveness_pass else
+                                    "recognized" if recognition_pass else "unknown"
+                                )
+                                identity = best_name if recognition_pass else None
+                                if not liveness_pass:
+                                    label = f"SPOOF | {identity or 'Unknown'} {score:.3f}"
+                                    color = (0, 165, 255)
+                                elif authenticated:
+                                    label = f"{identity} | {score:.3f} | LIVE"
+                                    color = (0, 255, 0)
+                                else:
+                                    label = f"Unknown | {score:.3f} | LIVE"
+                                    color = (0, 0, 255)
                                 self.results.append({"face_index": index,
-                                                     "result": "recognized" if recognized else "unknown",
-                                                     "identity": identity, "similarity": round(score, 4),
+                                                     "result": result,
+                                                     "identity": identity,
+                                                     "similarity": round(score, 4),
+                                                     "recognition_pass": recognition_pass,
+                                                     "liveness": "live" if liveness_pass else "spoof",
+                                                     "liveness_score": round(liveness_score, 4),
                                                      "bbox": [x, y, fw, fh]})
                             cv2.rectangle(preview, (x, y), (x + fw, y + fh), color, 2)
                             cv2.putText(preview, label, (max(0, x), max(20, y - 10)),

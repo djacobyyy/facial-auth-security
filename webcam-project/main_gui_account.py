@@ -17,6 +17,7 @@ from tkinter import ttk, messagebox, simpledialog  # provide themed widgets and 
 import cv2  # third party libraries opencv inference numpy feature arrays pillow gui images  access the webcam and run the face detection and recognition models
 import numpy as np  # store and load numerical face templates
 from PIL import Image, ImageTk  # convert camera frames into images that tkinter can display
+from liveness import LivenessDetector
 
 BASE = Path(__file__).resolve().parent  # resolve paths relative to this script regardless of the terminal working directory
 MODELS = BASE / "models"  # location of the yunet and sface model files
@@ -49,6 +50,7 @@ class FaceGUI:  # main application account management camera processing interfac
         root.minsize(860, 650)
         self.detector = cv2.FaceDetectorYN.create(str(MODELS / "yunet.onnx"), "", (320, 320), 0.9)  # load yunet for detection and sface for alignment embeddings and matching
         self.recognizer = cv2.FaceRecognizerSF.create(str(MODELS / "sface.onnx"), "")
+        self.liveness_detector = LivenessDetector(MODELS / "MiniFASNetV2.onnx")
         self.accounts = self.load_accounts()  # load the persistent account database and initialize the logged out state
         self.current_user = None  # no authenticated user is available until login succeeds
         self.enrolled = {}
@@ -464,15 +466,35 @@ class FaceGUI:  # main application account management camera processing interfac
                                     cv2.FaceRecognizerSF_FR_COSINE)) for name, ref in self.enrolled.items()}
                                 best_name = max(scores, key=scores.get)  # select the highest scoring enrolled identity
                                 score = scores[best_name]
-                                recognized = score >= THRESHOLD  # reject the identity when its score is below the threshold
-                                identity = best_name if recognized else None  # only assign a known identity when the similarity meets the threshold
-                                label = f"{identity or 'Unknown'} | {score:.3f}"
-                                color = (0, 255, 0) if recognized else (0, 0, 255)
-                                self.results.append({"face_index": index,  # cache metadata for manual or automatic udp logging
-                                                     "result": "recognized" if recognized else "unknown",
-                                                     "identity": identity, "similarity": round(score, 4),
+                                recognition_pass = score >= THRESHOLD
+                                is_live, liveness_score = self.liveness_detector.predict(
+                                    frame, (x, y, fw, fh)
+                                )
+                                liveness_pass = is_live
+                                authenticated = recognition_pass and liveness_pass
+                                result = (
+                                    "spoof" if not liveness_pass else
+                                    "recognized" if recognition_pass else "unknown"
+                                )
+                                identity = best_name if recognition_pass else None
+                                if not liveness_pass:
+                                    label = f"SPOOF | {identity or 'Unknown'} {score:.3f}"
+                                    color = (0, 165, 255)
+                                elif authenticated:
+                                    label = f"{identity} | {score:.3f} | LIVE"
+                                    color = (0, 255, 0)
+                                else:
+                                    label = f"Unknown | {score:.3f} | LIVE"
+                                    color = (0, 0, 255)
+                                self.results.append({"face_index": index,
+                                                     "result": result,
+                                                     "identity": identity,
+                                                     "similarity": round(score, 4),
+                                                     "recognition_pass": recognition_pass,
+                                                     "liveness": "live" if liveness_pass else "spoof",
+                                                     "liveness_score": round(liveness_score, 4),
                                                      "bbox": [x, y, fw, fh]})
-                            cv2.rectangle(preview, (x, y), (x + fw, y + fh), color, 2)  # green indicates a detected recognized face red indicates unknown
+                            cv2.rectangle(preview, (x, y), (x + fw, y + fh), color, 2)  # outline color shows the authentication result
                             cv2.putText(preview, label, (max(0, x), max(20, y - 10)),
                                         cv2.FONT_HERSHEY_SIMPLEX, 0.65, color, 2)
                     if self.mode == "recognize" and self.auto_log.get() and self.results:

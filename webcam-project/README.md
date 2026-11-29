@@ -8,8 +8,8 @@
 
 ## Which script to use
 
-- `main_gui.py` is the primary app. It combines enrollment, recognition, and optional UDP event logging.
-- `main_gui_account.py` is a WIP of the `main_gui.py` app, including a login for admin and also account creation. 
+- `main_gui_account.py` is the primary app, with login, accounts, enrollment, recognition, passive liveness checks, and optional UDP event logging.
+- `main_gui.py` is the standalone version with the same recognition and liveness checks.
 - `enroll_face.py` is a small standalone enrollment demo. Its enrollment flow overlaps with the GUI.
 - `face_recognition.py` is a standalone recognition window with manual UDP event logging. It overlaps with the GUI's recognition mode.
 - `face_detection.py` is a separate detection-only demo that emits a face-present event; it does not identify people.
@@ -19,26 +19,27 @@ The repository history uses generic upload commits and does not reliably establi
 
 ## Run
 
-Run a script from this directory, for example:
+Start the account GUI and UDP security monitor together from this directory:
 
 ```powershell
-python main_gui.py
+python main.py
 ```
 
-The GUI and standalone recognition script read enrollments from `faces/`. Both enrollment scripts save there. The YuNet and SFace models are loaded from `models/`.
+Use `python main.py --simple` to start `main_gui.py` instead. Both GUIs read enrollments from `faces/` and load YuNet, SFace, and MiniFASNetV2 ONNX models from `models/`.
 
 ## Security monitor
 
-Start the UDP monitor before the GUI so it can receive events on port `5005`:
+The launcher starts the UDP monitor before the GUI and stops it when the GUI exits. To run the monitor alone, use:
 
 ```powershell
 py security_monitor.py
 ```
 
-In a second terminal, start the GUI, for example:
+## Passive liveness model
 
 ```powershell
-py main_gui_account.py
-```
+`models/MiniFASNetV2.onnx` is an independently trained MiniFASNetV2-SE binary Real/Spoof model from [facenox/face-antispoof-onnx](https://github.com/facenox/face-antispoof-onnx), pinned from its `98.20` model artifact. Its Apache-2.0 license is included as `models/MiniFASNetV2-LICENSE.txt`. The model expects a square 1.5x-expanded YuNet crop, RGB letterboxed to 128x128 and normalized to `[0, 1]`; `liveness.py` owns this preprocessing. The reported `liveness_score` is confidence in the predicted class (live or spoof), not always a live probability.
 
-The monitor writes authentication events, suspicious activity, and rebuilt statistics to `logs/`. It is the only project script that listens on UDP port `5005`; the GUI and standalone demos only send events.
+This is the project's initial frame-by-frame experimental liveness check; test it with the target webcam against live faces, phone photos, printed photos, and video replays before relying on it for security decisions.
+
+The monitor writes authentication events, suspicious activity, and rebuilt statistics to `logs/`. It is the only project script that listens on UDP port `5005`; the GUI only sends events.

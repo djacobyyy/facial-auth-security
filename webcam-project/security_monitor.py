@@ -30,7 +30,7 @@ def new_statistics():
 
 def update_statistics(statistics, event):
     result = event.get("result")
-    if result not in ("recognized", "unknown"):
+    if result not in ("recognized", "unknown", "spoof"):
         return
 
     counters = [statistics["overall"]]
@@ -94,9 +94,9 @@ def append_json_line(path, event):
         output_file.write("\n")
 
 
-def record_unknown(event, failures):
+def record_failed_attempt(event, failures):
     user = event.get("logged_by")
-    if event.get("result") != "unknown" or not isinstance(user, str) or not user.strip():
+    if event.get("result") not in ("unknown", "spoof") or not isinstance(user, str) or not user.strip():
         return
 
     now = time.monotonic()
@@ -119,7 +119,34 @@ def record_unknown(event, failures):
         user_failures.clear()
 
 
-def process_packet(packet, statistics, failures):
+def record_suspected_spoof(event, reported_attempts):
+    session_id = event.get("session_id")
+    attempt_id = event.get("attempt_id")
+    attempt = None
+    if isinstance(session_id, str) and session_id and type(attempt_id) is int:
+        attempt = (session_id, attempt_id)
+        if attempt in reported_attempts:
+            return
+
+    alert = {
+        "timestamp": event.get("timestamp") or datetime.now().astimezone().isoformat(),
+        "event": "suspicious_authentication_activity",
+        "rule": "suspected_spoof",
+        "user": event.get("logged_by"),
+        "session_id": session_id,
+        "attempt_id": attempt_id,
+        "face_index": event.get("face_index"),
+        "identity": event.get("identity"),
+        "similarity": event.get("similarity"),
+        "liveness_score": event.get("liveness_score"),
+    }
+    append_json_line(SUSPICIOUS_FILE, alert)
+    if attempt is not None:
+        reported_attempts.add(attempt)
+    print("Suspected spoof attempt detected")
+
+
+def process_packet(packet, statistics, failures, reported_spoof_attempts):
     try:
         event = json.loads(packet.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError):
@@ -140,7 +167,9 @@ def process_packet(packet, statistics, failures):
     elif result == "unknown":
         print("Face detected: Unknown")
 
-    record_unknown(event, failures)
+    elif result == "spoof":
+        record_suspected_spoof(event, reported_spoof_attempts)
+    record_failed_attempt(event, failures)
 
 
 def main():
@@ -151,6 +180,7 @@ def main():
     statistics = load_statistics()
     write_statistics(statistics)
     failures = defaultdict(deque)
+    reported_spoof_attempts = set()
 
     udp_socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
@@ -158,7 +188,7 @@ def main():
         print("Security monitor listening on UDP 127.0.0.1:5005")
         while True:
             packet, _address = udp_socket.recvfrom(65535)
-            process_packet(packet, statistics, failures)
+            process_packet(packet, statistics, failures, reported_spoof_attempts)
     except KeyboardInterrupt:
         pass
     finally:
