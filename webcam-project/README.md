@@ -1,5 +1,3 @@
-current files that i totally made here
-
 # Webcam project
 
 ## Layout
