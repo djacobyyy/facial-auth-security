@@ -25,6 +25,8 @@ Start the account GUI and UDP security monitor together from this directory:
 python main.py
 ```
 
+Both GUIs also start the security monitor automatically if it is not already running, so running `main_gui_account.py` or `main_gui.py` directly still records attempts.
+
 Use `python main.py --simple` to start `main_gui.py` instead. Both GUIs read enrollments from `faces/` and load YuNet, SFace, and MiniFASNetV2 ONNX models from `models/`.
 
 In `main_gui.py`, register someone by typing a name under **Register a new face**, clicking **Start camera**, then **Save face**. Click **Start scan** to verify; the banner shows *Access granted*, *Not recognized*, or *Spoof detected*. The collapsible **Network log** under the video has **Log attempt** and auto-log.

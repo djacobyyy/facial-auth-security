@@ -15,6 +15,7 @@ import cv2
 import numpy as np
 from PIL import Image, ImageTk
 from liveness import LivenessDetector
+from monitor_launcher import ensure_monitor, monitor_running, stop_monitor
 
 BASE = Path(__file__).resolve().parent
 # Models live in models/ and enrolled faces in faces/ (shared with face_recognition.py).
@@ -542,10 +543,19 @@ class FaceGUI:
 
 
 if __name__ == "__main__":
-    app = tk.Tk()
+    monitor = ensure_monitor()
     try:
-        FaceGUI(app)
-        app.mainloop()
-    except Exception as exc:
-        messagebox.showerror("Startup error", str(exc))
-        app.destroy()
+        app = tk.Tk()
+        if monitor is None and not monitor_running():
+            app.after(200, lambda: messagebox.showwarning(
+                "Security monitor",
+                "The security monitor could not be started. Face ID attempts will not be recorded.",
+                parent=app))
+        try:
+            FaceGUI(app)
+            app.mainloop()
+        except Exception as exc:
+            messagebox.showerror("Startup error", str(exc))
+            app.destroy()
+    finally:
+        stop_monitor(monitor)

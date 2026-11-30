@@ -11,6 +11,7 @@ from tkinter import messagebox, simpledialog, ttk
 import cv2
 from PIL import Image, ImageTk
 
+from monitor_launcher import ensure_monitor, monitor_running, stop_monitor
 from auth_backend import AuthBackend, SAMPLE_COUNT, evaluate_samples
 from security_monitor import STATISTICS_FILE, counts_with_rates, is_authentication, new_counts, read_events
 
@@ -500,7 +501,20 @@ class FaceGUI:
 
 
 def main():
+    monitor = ensure_monitor()
+    try:
+        return run_gui(monitor_missing=monitor is None and not monitor_running())
+    finally:
+        stop_monitor(monitor)
+
+
+def run_gui(monitor_missing=False):
     root = tk.Tk()
+    if monitor_missing:
+        root.after(200, lambda: messagebox.showwarning(
+            "Security monitor",
+            "The security monitor could not be started. Face ID attempts will not be recorded.",
+            parent=root))
     try:
         gui = FaceGUI(root)
     except (OSError, ValueError) as exc:
