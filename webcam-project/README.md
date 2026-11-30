@@ -43,6 +43,31 @@ The launcher starts the UDP monitor before the GUI and stops it when the GUI exi
 py security_monitor.py
 ```
 
+## Incident responder
+
+`incident_responder.py` watches `logs/suspicious_events.jsonl` (written by the security monitor) and reacts to each new alert exactly once. `main.py` starts it next to the monitor; running a GUI directly starts it together with the monitor it launches. A single-instance guard (localhost TCP port 5006) prevents duplicates.
+
+Rules (constants at the top of the script):
+
+- `suspected_spoof` for a non-admin user: lock the account (severity high).
+- `repeated_failed_authentication` for a non-admin user: lock the account (severity medium).
+- Admin accounts and unknown users: alert only, never locked. Already-locked users: alert only.
+
+For every alert it appends a line to `logs/alerts.jsonl`, prints `[ALERT][HIGH] ...`, shows a Windows popup, and (when it locks) sends an `account_locked` UDP event to 127.0.0.1:5005. Locking sets `locked`, `locked_reason` and `locked_at` in `accounts.json` (atomic write, file re-read first). A locked user cannot sign in with a password or Face ID; the account screen shows "Account locked: <reason>. Contact an administrator."
+
+To unlock: sign in as an administrator and use **Unlock Account** on the dashboard (this also resets the Face ID failure count).
+
+The read position is stored in `logs/responder_state.json`. On the first run it starts at the end of the file, so old alerts are ignored.
+
+```powershell
+python incident_responder.py            # watch mode (poll every second)
+python incident_responder.py --once     # process pending alerts and exit
+python incident_responder.py --replay   # process the whole file from the start
+python incident_responder.py --no-popup # no Windows popups (also: --no-udp)
+```
+
+Test options: `--accounts <path>`, `--logs-dir <dir>`, `--lock-port 0` (disable the single-instance guard).
+
 ## Passive liveness model
 
 ```powershell
