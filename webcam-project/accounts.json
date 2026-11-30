@@ -5,26 +5,12 @@
     "hash": "c6cb25732b741b002754ed0061bb86c858cc66525940db93d8c1167b13783e31",
     "change_required": false
   },
-  "Alyssa": {
-    "role": "user",
-    "salt": "1c35a8a0df29c1a737915ca89e655a6a",
-    "hash": "4551aef9d69c15d4bb33fb0c7e862982fdd89bb84260f94ba2dfb88abc0151e6",
-    "change_required": false,
-    "face_file": "Alyssa_face.npy"
-  },
   "Elijah": {
     "role": "user",
     "salt": "552b07586b31515df881c52a496f0a1f",
     "hash": "5db271bdff28c71cc100ff9dfc33cd7dfaafb87b2267c0ac7e4dba8fcb3f1ec8",
     "change_required": false,
     "face_file": "Elijah_face.npy"
-  },
-  "JZ": {
-    "role": "user",
-    "salt": "29484947f32c7433b19dbf615b0dea58",
-    "hash": "5e459fa16a21b82aee2e33f1f73e9ab231b80af915db98411b3affd5929e5239",
-    "change_required": false,
-    "face_file": "JZ_face.npy"
   },
   "Len": {
     "role": "user",
