@@ -18,6 +18,7 @@ from collections import deque
 
 from liveness import LivenessDetector, SPOOF, UNDECIDED, SPOOF_FRAMES, decide_liveness
 from monitor_launcher import ensure_monitor, monitor_running, stop_monitor
+from event_signing import sign_event
 
 BASE = Path(__file__).resolve().parent
 # Models live in models/ and enrolled faces in faces/ (shared with face_recognition.py).
@@ -432,9 +433,9 @@ class FaceGUI:
                 "threshold": THRESHOLD,
                 **result,
             }
-            payload = json.dumps(event, separators=(",", ":"))
+            payload = sign_event(event)
             try:
-                self.sender.sendto(payload.encode("utf-8"), UDP_ADDRESS)
+                self.sender.sendto(payload, UDP_ADDRESS)
                 self.append_event(f"#{self.attempt_id} {result['result']} "
                                   f"{result['identity'] or 'Unknown'} score={result['similarity']:.3f}")
             except OSError as exc:

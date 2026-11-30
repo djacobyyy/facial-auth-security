@@ -17,6 +17,7 @@ import numpy as np
 
 from liveness import LIVE, SPOOF, UNDECIDED, decide_liveness
 from security_monitor import UDP_ADDRESS
+from event_signing import sign_event
 
 BASE = Path(__file__).resolve().parent
 MODELS = BASE / "models"
@@ -389,8 +390,7 @@ class AuthBackend:
         payload = {"event": event, "timestamp": datetime.now().astimezone().isoformat(),
                    "session_id": self.session_id, **details}
         try:
-            self.sender.sendto(json.dumps(payload, separators=(",", ":")).encode("utf-8"),
-                               UDP_ADDRESS)
+            self.sender.sendto(sign_event(payload), UDP_ADDRESS)
         except OSError as exc:
             LOGGER.warning("UDP send failed: %s", exc)
             return False
