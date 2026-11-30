@@ -4,7 +4,7 @@ import sys
 from pathlib import Path
 from threading import Thread
 
-from incident_responder import responder_running
+import monitor_launcher
 
 
 BASE = Path(__file__).resolve().parent
@@ -28,22 +28,6 @@ def stop_process(process):
         process.wait()
 
 
-def start_responder():
-    """Start the incident responder; failure is non-fatal (returns None)."""
-    if responder_running():
-        return None
-    try:
-        process = subprocess.Popen(
-            [sys.executable, "-u", str(BASE / "incident_responder.py")],
-            cwd=BASE, stdout=subprocess.PIPE, text=True,
-        )
-    except OSError:
-        print("Incident responder failed to start.", file=sys.stderr, flush=True)
-        return None
-    Thread(target=forward_output, args=(process.stdout,), daemon=True).start()
-    return process
-
-
 def main():
     if len(sys.argv) > 2 or (len(sys.argv) == 2 and sys.argv[1] != "--simple"):
         print("Usage: python main.py [--simple]")
@@ -55,22 +39,26 @@ def main():
     gui = None
     try:
         print("Starting facial authentication system...", flush=True)
-        monitor = subprocess.Popen(
-            [sys.executable, "-u", str(BASE / "security_monitor.py")],
-            cwd=BASE, stdout=subprocess.PIPE, text=True,
-        )
-        first_line = monitor.stdout.readline()
-        if first_line.strip() != MONITOR_READY:
-            monitor.stdout.close()
-            print("Security monitor failed to start.", file=sys.stderr, flush=True)
-            return 1
-        print(first_line, end="", flush=True)
-        Thread(target=forward_output, args=(monitor.stdout,), daemon=True).start()
-        responder = start_responder()
+        if monitor_launcher.monitor_running():
+            print("Security monitor already running on UDP 127.0.0.1:5005; using it.", flush=True)
+        else:
+            monitor = subprocess.Popen(
+                [sys.executable, "-u", str(BASE / "security_monitor.py")],
+                cwd=BASE, stdout=subprocess.PIPE, text=True,
+            )
+            first_line = monitor.stdout.readline()
+            if first_line.strip() != MONITOR_READY:
+                monitor.stdout.close()
+                print("Security monitor failed to start.", file=sys.stderr, flush=True)
+                return 1
+            print(first_line, end="", flush=True)
+            Thread(target=forward_output, args=(monitor.stdout,), daemon=True).start()
+        # None if one is already running (its own guard) or it could not start.
+        responder = monitor_launcher.start_responder()
         gui = subprocess.Popen([sys.executable, str(BASE / gui_script)], cwd=BASE)
         print("GUI started.", flush=True)
         while gui.poll() is None:
-            if monitor.poll() is not None:
+            if monitor is not None and monitor.poll() is not None:
                 print("Security monitor exited unexpectedly.", file=sys.stderr, flush=True)
                 return 1
             try:
