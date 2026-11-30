@@ -14,7 +14,6 @@ from PIL import Image, ImageTk
 from auth_backend import AuthBackend, SAMPLE_COUNT, evaluate_samples
 from security_monitor import STATISTICS_FILE, counts_with_rates, is_authentication, new_counts, read_events
 
-MAX_FAILURES = 3
 COUNTDOWN_SECONDS = 3
 FACE_WARNING = "Multiple faces detected. Please ensure only one person is visible."
 RETRY_MESSAGE = "Face ID authentication failed. Please try again."
@@ -56,7 +55,6 @@ class FaceGUI:
         self.camera_job = None
         self.current_user = None
         self.selected_user = None
-        self.failures = 0
         root.title("Facial Authentication")
         root.geometry("850x700")
         root.minsize(730, 590)
@@ -113,7 +111,6 @@ class FaceGUI:
 
     def select_account(self, username):
         self.selected_user = username
-        self.failures = 0
         if self.auth.is_admin(username):
             self.show_password()
         else:
@@ -123,7 +120,7 @@ class FaceGUI:
         self.page(self.selected_user)
         ttk.Label(self.screen, text="Choose Login Method").pack(pady=10)
         face = self.button(self.screen, "Face ID", self.face_login, pady=4, ipadx=25)
-        if self.failures >= MAX_FAILURES:
+        if self.auth.face_id_locked(self.selected_user):
             face.state(["disabled"])
             ttk.Label(self.screen, text=LOCKED_MESSAGE, wraplength=500).pack(pady=6)
         self.button(self.screen, "Password", self.show_password, pady=4, ipadx=25)
@@ -153,6 +150,10 @@ class FaceGUI:
                 if not self.change_temporary_password(username, password):
                     status.configure(text="Set a new password to continue.")
                     return
+            try:
+                self.auth.clear_face_failures(username)
+            except OSError:
+                messagebox.showwarning("Face ID", "Could not save the Face ID reset.", parent=self.root)
             self.current_user = username
             self.dashboard()
 
@@ -334,7 +335,7 @@ class FaceGUI:
         self.button(dialog, "Cancel", dialog.destroy, pady=(0, 8))
 
     def face_login(self):
-        if self.auth.is_admin(self.selected_user) or self.failures >= MAX_FAILURES:
+        if self.auth.is_admin(self.selected_user) or self.auth.face_id_locked(self.selected_user):
             return
         self.deadline = None
         self.samples = []
@@ -408,13 +409,21 @@ class FaceGUI:
             return "Verifying…"
 
         result = evaluate_samples(self.samples)
-        self.auth.log_attempt([result], mode="authentication", requested_user=self.selected_user)
         if result["result"] == "recognized":
+            try:
+                self.auth.clear_face_failures(self.selected_user)
+            except OSError:
+                print("Could not save the Face ID reset.", flush=True)
+            self.auth.log_attempt([result], mode="authentication", requested_user=self.selected_user)
             self.current_user = self.selected_user
             self.dashboard()
             return ""
-        self.failures += 1
-        if self.failures >= MAX_FAILURES:
+        try:
+            self.auth.record_face_failure(self.selected_user)
+        except OSError:
+            print("Could not save the Face ID failure count.", flush=True)
+        self.auth.log_attempt([result], mode="authentication", requested_user=self.selected_user)
+        if self.auth.face_id_locked(self.selected_user):
             self.show_methods()
             return ""
         self.deadline = None

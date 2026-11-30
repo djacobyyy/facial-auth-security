@@ -1,10 +1,10 @@
 {
   "overall": {
-    "total_attempts": 5,
+    "total_attempts": 14,
     "successful_attempts": 2,
-    "failed_attempts": 3,
-    "success_rate": 0.4,
-    "failure_rate": 0.6
+    "failed_attempts": 12,
+    "success_rate": 0.1429,
+    "failure_rate": 0.8571
   },
   "users": {
     "Len": {
@@ -15,9 +15,9 @@
       "failure_rate": 0.0
     },
     "Elijah": {
-      "total_attempts": 3,
+      "total_attempts": 12,
       "successful_attempts": 0,
-      "failed_attempts": 3,
+      "failed_attempts": 12,
       "success_rate": 0.0,
       "failure_rate": 1.0
     },

@@ -23,6 +23,7 @@ FACES = BASE / "faces"
 ACCOUNTS_PATH = BASE / "accounts.json"
 THRESHOLD = 0.30
 SAMPLE_COUNT = 7
+MAX_FACE_FAILURES = 3
 LOGGER = logging.getLogger(__name__)
 
 
@@ -101,6 +102,27 @@ class AuthBackend:
         self.send_security_event("login_attempt", username=username,
                                  result="success" if success else "failure")
         return success
+
+    def face_id_locked(self, username):
+        return self.accounts.get(username, {}).get("face_id_failures", 0) >= MAX_FACE_FAILURES
+
+    def record_face_failure(self, username):
+        record = self.accounts[username]
+        failures = min(record.get("face_id_failures", 0) + 1, MAX_FACE_FAILURES)
+        updated = {**record, "face_id_failures": failures}
+        try:
+            self.save_accounts({**self.accounts, username: updated})
+        except OSError:
+            # Fail closed for this process if the count could not be saved.
+            self.accounts[username] = {**record, "face_id_failures": MAX_FACE_FAILURES}
+            raise
+
+    def clear_face_failures(self, username):
+        record = self.accounts[username]
+        if "face_id_failures" in record:
+            updated = record.copy()
+            del updated["face_id_failures"]
+            self.save_accounts({**self.accounts, username: updated})
 
     def authorize_admin(self, password):
         return next((name for name, record in self.accounts.items()
