@@ -1,10 +1,10 @@
 {
   "overall": {
-    "total_attempts": 4,
-    "successful_attempts": 1,
+    "total_attempts": 5,
+    "successful_attempts": 2,
     "failed_attempts": 3,
-    "success_rate": 0.25,
-    "failure_rate": 0.75
+    "success_rate": 0.4,
+    "failure_rate": 0.6
   },
   "users": {
     "Len": {
@@ -20,6 +20,13 @@
       "failed_attempts": 3,
       "success_rate": 0.0,
       "failure_rate": 1.0
+    },
+    "Test": {
+      "total_attempts": 1,
+      "successful_attempts": 1,
+      "failed_attempts": 0,
+      "success_rate": 1.0,
+      "failure_rate": 0.0
     }
   }
 }

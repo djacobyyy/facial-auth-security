@@ -81,24 +81,35 @@ class FaceGUI:
         self.current_user = self.selected_user = None
         self.page("Facial Authentication")
         ttk.Label(self.screen, text="Select Account").pack(pady=(0, 12))
-        self.button(self.screen, "+ Add User", self.add_user, side="bottom", pady=8)
-        users = tk.Listbox(self.screen, width=35, height=8, exportselection=False,
-                           font=("Segoe UI", 12), activestyle="dotbox")
-        scrollbar = ttk.Scrollbar(self.screen, orient="vertical", command=users.yview)
-        users.configure(yscrollcommand=scrollbar.set)
-        scrollbar.pack(side="right", fill="y")
-        users.pack(fill="both", expand=True)
         names = sorted(self.auth.accounts, key=lambda name: (not self.auth.is_admin(name), name.casefold()))
+        picker = ttk.Frame(self.screen)
+        picker.pack()
+        if len(names) > 8:
+            canvas = tk.Canvas(picker, highlightthickness=0, borderwidth=0)
+            scrollbar = ttk.Scrollbar(picker, orient="vertical", command=canvas.yview)
+            canvas.configure(yscrollcommand=scrollbar.set)
+            canvas.pack(side="left")
+            scrollbar.pack(side="right", fill="y")
+            users = ttk.Frame(canvas)
+            canvas.create_window(0, 0, window=users, anchor="nw")
+
+            def size_picker(_event):
+                canvas.configure(width=users.winfo_reqwidth(), scrollregion=canvas.bbox("all"))
+
+            users.bind("<Configure>", size_picker)
+        else:
+            users = picker
+
         for name in names:
             label = "Admin" if name == "root" and self.auth.is_admin(name) else name
-            users.insert("end", label)
+            button = self.button(users, label, lambda username=name: self.select_account(username),
+                                 fill="x", ipadx=16, ipady=6, pady=3)
+            button.configure(width=32)
+            if len(names) > 8:
+                button.bind("<FocusIn>", lambda event: canvas.yview_moveto(
+                    max(0, event.widget.winfo_y() - 6) / users.winfo_height()))
 
-        def select(_event):
-            selected = users.curselection()
-            if selected:
-                self.select_account(names[selected[0]])
-
-        users.bind("<<ListboxSelect>>", select)
+        self.button(self.screen, "+ Add User", self.add_user, pady=(14, 0))
 
     def select_account(self, username):
         self.selected_user = username
