@@ -7,7 +7,7 @@ import onnxruntime as ort
 
 # A frame is only called "spoof" when P(spoof) >= SPOOF_THRESHOLD. The model's bare
 # argmax (P(spoof) > 0.5) flagged real faces; raise this to be more lenient.
-SPOOF_THRESHOLD = 0.90
+SPOOF_THRESHOLD = 0.585
 # An attempt is only judged spoof when the mean P(spoof) over the last SPOOF_FRAMES
 # decided frames is >= SPOOF_THRESHOLD (see decide_liveness).
 SPOOF_FRAMES = 5

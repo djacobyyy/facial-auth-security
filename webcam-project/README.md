@@ -77,7 +77,7 @@ Test options: `--accounts <path>`, `--logs-dir <dir>`, `--lock-port 0` (disable 
 
 The raw model output is a bare argmax and flagged real faces as spoof, so decisions are made as follows (constants at the top of `liveness.py`):
 
-- `SPOOF_THRESHOLD = 0.90`: a frame is only "spoof" when P(spoof) >= 0.90. Raise it for fewer false spoofs, lower it for stricter checks.
+- `SPOOF_THRESHOLD = 0.585`: a frame is only "spoof" when P(spoof) >= 0.585. Raise it for fewer false spoofs, lower it for stricter checks.
 - `SPOOF_FRAMES = 5`: an attempt is only judged spoof when the mean P(spoof) over the last 5 decided frames is >= `SPOOF_THRESHOLD` (`decide_liveness`). The account GUI applies this over its `SAMPLE_COUNT` login samples in `evaluate_samples`; `main_gui.py` applies it to a rolling per-face window. A single spoof-looking frame no longer triggers a `spoof` result (and so no `suspected_spoof` lockout).
 - `MAX_PADDING_FRACTION = 0.10`: if more than 10% of the 1.5x expanded crop falls outside the frame (face too close to an edge, so the crop is filled with mirrored padding the model can mistake for an artifact), the frame is "undecided" and not judged. The login flow skips it and shows "Move your face into the centre of the frame."
 
