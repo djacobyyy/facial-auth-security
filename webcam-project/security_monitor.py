@@ -14,6 +14,11 @@ STATISTICS_FILE = LOGS / "auth_statistics.json"
 UDP_ADDRESS = ("127.0.0.1", 5005)
 WINDOW_SECONDS = 30
 FAILURE_LIMIT = 3
+FAILURE_RESULTS = ("unknown", "wrong_identity", "spoof", "liveness_unavailable")
+
+
+def is_authentication(event):
+    return event.get("event") == "recognition_attempt" and event.get("mode") == "authentication"
 
 
 def new_counts():
@@ -30,11 +35,11 @@ def new_statistics():
 
 def update_statistics(statistics, event):
     result = event.get("result")
-    if result not in ("recognized", "unknown", "spoof"):
+    if not is_authentication(event) or result not in ("recognized", *FAILURE_RESULTS):
         return
 
     counters = [statistics["overall"]]
-    user = event.get("logged_by")
+    user = event.get("requested_user")
     if isinstance(user, str) and user.strip():
         if user not in statistics["users"]:
             statistics["users"][user] = new_counts()
@@ -48,19 +53,25 @@ def update_statistics(statistics, event):
             counts["failed_attempts"] += 1
 
 
-def load_statistics():
-    statistics = new_statistics()
-    if not EVENTS_FILE.exists():
-        return statistics
-
-    with EVENTS_FILE.open("r", encoding="utf-8") as events_file:
+def read_events():
+    try:
+        events_file = EVENTS_FILE.open("rb")
+    except FileNotFoundError:
+        return
+    with events_file:
         for line in events_file:
             try:
                 event = json.loads(line)
-            except json.JSONDecodeError:
+            except (UnicodeDecodeError, json.JSONDecodeError):
                 continue
-            if isinstance(event, dict) and event.get("event") == "recognition_attempt":
-                update_statistics(statistics, event)
+            if isinstance(event, dict):
+                yield event
+
+
+def load_statistics():
+    statistics = new_statistics()
+    for event in read_events():
+        update_statistics(statistics, event)
     return statistics
 
 
@@ -83,9 +94,11 @@ def write_statistics(statistics):
             for user, counts in statistics["users"].items()
         },
     }
-    with STATISTICS_FILE.open("w", encoding="utf-8") as statistics_file:
+    temporary = STATISTICS_FILE.with_suffix(".json.tmp")
+    with temporary.open("w", encoding="utf-8") as statistics_file:
         json.dump(report, statistics_file, indent=2)
         statistics_file.write("\n")
+    temporary.replace(STATISTICS_FILE)
 
 
 def append_json_line(path, event):
@@ -95,8 +108,9 @@ def append_json_line(path, event):
 
 
 def record_failed_attempt(event, failures):
-    user = event.get("logged_by")
-    if event.get("result") not in ("unknown", "spoof") or not isinstance(user, str) or not user.strip():
+    user = event.get("requested_user")
+    if (not is_authentication(event) or event.get("result") not in FAILURE_RESULTS
+            or not isinstance(user, str) or not user.strip()):
         return
 
     now = time.monotonic()
@@ -132,7 +146,8 @@ def record_suspected_spoof(event, reported_attempts):
         "timestamp": event.get("timestamp") or datetime.now().astimezone().isoformat(),
         "event": "suspicious_authentication_activity",
         "rule": "suspected_spoof",
-        "user": event.get("logged_by"),
+        "user": event.get("requested_user") or event.get("logged_by"),
+        "mode": event.get("mode"),
         "session_id": session_id,
         "attempt_id": attempt_id,
         "face_index": event.get("face_index"),
@@ -156,8 +171,9 @@ def process_packet(packet, statistics, failures, reported_spoof_attempts):
         return
 
     append_json_line(EVENTS_FILE, event)
-    update_statistics(statistics, event)
-    write_statistics(statistics)
+    if is_authentication(event):
+        update_statistics(statistics, event)
+        write_statistics(statistics)
 
     result = event.get("result")
     if result == "recognized":
@@ -173,19 +189,19 @@ def process_packet(packet, statistics, failures, reported_spoof_attempts):
 
 
 def main():
-    LOGS.mkdir(parents=True, exist_ok=True)
-    EVENTS_FILE.touch(exist_ok=True)
-    SUSPICIOUS_FILE.touch(exist_ok=True)
-
-    statistics = load_statistics()
-    write_statistics(statistics)
-    failures = defaultdict(deque)
-    reported_spoof_attempts = set()
-
     udp_socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            udp_socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
         udp_socket.bind(UDP_ADDRESS)
-        print("Security monitor listening on UDP 127.0.0.1:5005")
+        LOGS.mkdir(parents=True, exist_ok=True)
+        EVENTS_FILE.touch(exist_ok=True)
+        SUSPICIOUS_FILE.touch(exist_ok=True)
+        statistics = load_statistics()
+        write_statistics(statistics)
+        failures = defaultdict(deque)
+        reported_spoof_attempts = set()
+        print("Security monitor listening on UDP 127.0.0.1:5005", flush=True)
         while True:
             packet, _address = udp_socket.recvfrom(65535)
             process_packet(packet, statistics, failures, reported_spoof_attempts)

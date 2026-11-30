@@ -2,9 +2,17 @@
 import subprocess
 import sys
 from pathlib import Path
+from threading import Thread
 
 
 BASE = Path(__file__).resolve().parent
+MONITOR_READY = "Security monitor listening on UDP 127.0.0.1:5005"
+
+
+def forward_output(stream):
+    with stream:
+        for line in stream:
+            print(line, end="", flush=True)
 
 
 def stop_process(process):
@@ -28,18 +36,34 @@ def main():
     gui = None
     try:
         print("Starting facial authentication system...", flush=True)
-        monitor = subprocess.Popen([sys.executable, str(BASE / "security_monitor.py")], cwd=BASE)
-        print("Security monitor started.", flush=True)
+        monitor = subprocess.Popen(
+            [sys.executable, "-u", str(BASE / "security_monitor.py")],
+            cwd=BASE, stdout=subprocess.PIPE, text=True,
+        )
+        first_line = monitor.stdout.readline()
+        if first_line.strip() != MONITOR_READY:
+            monitor.stdout.close()
+            print("Security monitor failed to start.", file=sys.stderr, flush=True)
+            return 1
+        print(first_line, end="", flush=True)
+        Thread(target=forward_output, args=(monitor.stdout,), daemon=True).start()
         gui = subprocess.Popen([sys.executable, str(BASE / gui_script)], cwd=BASE)
         print("GUI started.", flush=True)
-        gui.wait()
+        while gui.poll() is None:
+            if monitor.poll() is not None:
+                print("Security monitor exited unexpectedly.", file=sys.stderr, flush=True)
+                return 1
+            try:
+                gui.wait(timeout=0.25)
+            except subprocess.TimeoutExpired:
+                continue
         print("GUI closed.", flush=True)
         return gui.returncode
     except KeyboardInterrupt:
         print("\nInterrupted; stopping GUI...", flush=True)
-        stop_process(gui)
         return 130
     finally:
+        stop_process(gui)
         if monitor is not None and monitor.poll() is None:
             print("Stopping security monitor...", flush=True)
             stop_process(monitor)

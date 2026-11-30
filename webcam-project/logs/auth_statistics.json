@@ -1,18 +1,25 @@
 {
   "overall": {
-    "total_attempts": 11,
-    "successful_attempts": 4,
-    "failed_attempts": 7,
-    "success_rate": 0.3636,
-    "failure_rate": 0.6364
+    "total_attempts": 4,
+    "successful_attempts": 1,
+    "failed_attempts": 3,
+    "success_rate": 0.25,
+    "failure_rate": 0.75
   },
   "users": {
-    "root": {
-      "total_attempts": 11,
-      "successful_attempts": 4,
-      "failed_attempts": 7,
-      "success_rate": 0.3636,
-      "failure_rate": 0.6364
+    "Len": {
+      "total_attempts": 1,
+      "successful_attempts": 1,
+      "failed_attempts": 0,
+      "success_rate": 1.0,
+      "failure_rate": 0.0
+    },
+    "Elijah": {
+      "total_attempts": 3,
+      "successful_attempts": 0,
+      "failed_attempts": 3,
+      "success_rate": 0.0,
+      "failure_rate": 1.0
     }
   }
 }

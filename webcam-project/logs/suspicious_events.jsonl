@@ -2,3 +2,4 @@
 {"timestamp":"2026-11-29T10:37:20.422757-08:00","event":"suspicious_authentication_activity","rule":"suspected_spoof","user":"root","session_id":"eda9e61a-14a7-427f-a154-38a102462510","attempt_id":1,"face_index":1,"identity":"Len","similarity":0.3001,"liveness_score":0.9999}
 {"timestamp":"2026-11-29T10:37:35.508240-08:00","event":"suspicious_authentication_activity","rule":"suspected_spoof","user":"root","session_id":"eda9e61a-14a7-427f-a154-38a102462510","attempt_id":2,"face_index":1,"identity":"Len","similarity":0.3965,"liveness_score":0.9992}
 {"timestamp":"2026-11-29T10:37:35.519121-08:00","event":"suspicious_authentication_activity","user":"root","rule":"repeated_failed_authentication","failure_count":3,"window_seconds":30}
+{"timestamp":"2026-11-29T17:29:48.601026-08:00","event":"suspicious_authentication_activity","user":"Elijah","rule":"repeated_failed_authentication","failure_count":3,"window_seconds":30}
