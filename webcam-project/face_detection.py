@@ -5,17 +5,10 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-PORT = 5005
-
 model = Path(__file__).resolve().parent / "models" / "yunet.onnx"
 detector = cv2.FaceDetectorYN.create(
     str(model), "", (320, 320), 0.9
 )
-
-# Receive our local messages so the destination port is open.
-receiver = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-receiver.bind(("127.0.0.1", PORT))
-receiver.settimeout(1)
 
 sender = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 camera = cv2.VideoCapture(0)
@@ -51,12 +44,8 @@ try:
 
                 message = json.dumps(event)
                 sender.sendto(
-                    message.encode("utf-8"), ("127.0.0.1", PORT)
+                    message.encode("utf-8"), ("127.0.0.1", 5005)
                 )
-                try:
-                    receiver.recvfrom(65535)
-                except socket.timeout:
-                    print("Local receiver timed out; check capture.")
                 print(message)
 
             face_present = True
@@ -85,5 +74,4 @@ try:
 finally:
     camera.release()
     sender.close()
-    receiver.close()
     cv2.destroyAllWindows()

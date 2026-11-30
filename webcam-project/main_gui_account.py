@@ -1,477 +1,520 @@
-"""Standalone Windows face enrollment/recognition GUI with UDP Wireshark events.
-Requires opencv-contrib-python, numpy, Pillow, yunet.onnx, sface.onnx.
-"""
+﻿"""Tkinter login, dashboards, and shared camera preview."""
 import json
-import hashlib
-import hmac
-import os
-import re
-import socket
+import math
+import sys
 import time
-import uuid
-from datetime import datetime
-from pathlib import Path
 import tkinter as tk
-from tkinter import ttk, messagebox, simpledialog
+from concurrent.futures import Future
+from threading import Thread
+from tkinter import messagebox, simpledialog, ttk
 
 import cv2
-import numpy as np
 from PIL import Image, ImageTk
 
-BASE = Path(__file__).resolve().parent
-MODELS = BASE / "models"
-FACES = BASE / "faces"
-THRESHOLD = 0.30
-UDP_ADDRESS = ("127.0.0.1", 5005)
-ACCOUNTS_PATH = BASE / "accounts.json"
+from auth_backend import AuthBackend, SAMPLE_COUNT, evaluate_samples
+from security_monitor import STATISTICS_FILE, counts_with_rates, is_authentication, new_counts, read_events
+
+COUNTDOWN_SECONDS = 3
+FACE_WARNING = "Multiple faces detected. Please ensure only one person is visible."
+RETRY_MESSAGE = "Face ID authentication failed. Please try again."
+LOCKED_MESSAGE = "Face ID unavailable after 3 failed attempts. Please sign in using your password."
 
 
-def hash_password(password, salt=None):
-    salt = salt or os.urandom(16)
-    derived = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, 300000)
-    return {"salt": salt.hex(), "hash": derived.hex()}
+def display_score(score):
+    return f"{score:.3f}" if isinstance(score, (int, float)) else "-"
 
 
-def verify_password(password, record):
-    try:
-        actual = hash_password(password, bytes.fromhex(record["salt"]))["hash"]
-        return hmac.compare_digest(actual, record["hash"])
-    except (KeyError, ValueError, TypeError):
-        return False
-
+def read_dashboard(username, admin):
+    rows = []
+    for event in read_events():
+        account = event.get("requested_user")
+        if not is_authentication(event) or (not admin and account != username):
+            continue
+        timestamp = event.get("timestamp")
+        if isinstance(timestamp, str):
+            timestamp = timestamp[:19].replace("T", " ")
+        values = (timestamp or "-", "Success" if event.get("result") == "recognized" else "Failed",
+                  display_score(event.get("similarity")), str(event.get("liveness") or "-").title())
+        rows.append((account or "-", *values) if admin else values)
+    counts = None
+    if admin:
+        try:
+            with STATISTICS_FILE.open(encoding="utf-8") as source:
+                counts = json.load(source)["overall"]
+        except FileNotFoundError:
+            counts = counts_with_rates(new_counts())
+    return rows[::-1], counts
 
 
 class FaceGUI:
     def __init__(self, root):
         self.root = root
-        root.title("Facial Authentication & Network Logging — Accounts")
-        root.geometry("1100x790")
-        root.minsize(860, 650)
-        self.detector = cv2.FaceDetectorYN.create(str(MODELS / "yunet.onnx"), "", (320, 320), 0.9)
-        self.recognizer = cv2.FaceRecognizerSF.create(str(MODELS / "sface.onnx"), "")
-        self.accounts = self.load_accounts()
-        self.current_user = None
-        self.enrolled = {}
-        self.load_faces()
+        self.auth = AuthBackend()
+        self.screen = None
         self.cap = None
-        self.mode = "stopped"
-        self.frame = None
-        self.faces = None
-        self.results = []
-        self.session_id = str(uuid.uuid4())
-        self.attempt_id = 0
-        self.last_auto_log = 0.0
-        self.sender = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        self.receiver = None
-        try:
-            self.receiver = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            self.receiver.bind(UDP_ADDRESS)
-            self.receiver.setblocking(False)
-        except OSError as exc:
-            if self.receiver:
-                self.receiver.close()
-            self.receiver = None
-            messagebox.showwarning("UDP listener", f"Could not bind UDP port 5005: {exc}\nOutgoing UDP logging will still work if another listener is using the port.")
-
-        # Both top-level views must be children of the Tk root.
-        # Create the main application frame before switching between views.
-        self.app_frame = ttk.Frame(root)
-        self.login_frame = ttk.Frame(root, padding=25)
-        self.build_login()
-
-        top = ttk.Frame(self.app_frame, padding=12)
-        top.pack(fill="x")
-        ttk.Label(top, text="Facial Authentication System", font=("Segoe UI", 18, "bold")).pack(anchor="w")
-        ttk.Label(top, text="Local webcam  •  YuNet / SFace  •  UDP 127.0.0.1:5005").pack(anchor="w")
-
-        controls = ttk.Frame(self.app_frame, padding=(12, 0, 12, 10))
-        controls.pack(fill="x")
-        ttk.Label(controls, text="Person's name:").pack(side="left")
-        self.name = tk.StringVar()
-        ttk.Entry(controls, textvariable=self.name, width=18).pack(side="left", padx=6)
-        ttk.Button(controls, text="Enroll Mode", command=lambda: self.start("enroll")).pack(side="left", padx=3)
-        ttk.Button(controls, text="Save Face", command=self.save_face).pack(side="left", padx=3)
-        ttk.Button(controls, text="Recognition Mode", command=lambda: self.start("recognize")).pack(side="left", padx=3)
-        ttk.Button(controls, text="Log Attempt", command=self.log_attempt).pack(side="left", padx=3)
-        ttk.Button(controls, text="Stop Camera", command=self.stop).pack(side="left", padx=3)
-
-        options = ttk.Frame(self.app_frame, padding=(12, 0, 12, 10))
-        options.pack(fill="x")
-        self.auto_log = tk.BooleanVar(value=False)
-        ttk.Checkbutton(options, text="Automatically log visible faces every 2 seconds", variable=self.auto_log,
-                        command=lambda: setattr(self, "last_auto_log", 0.0)).pack(side="left")
-        self.status = tk.StringVar(value="Ready. Select Enroll Mode or Recognition Mode.")
-        ttk.Label(options, textvariable=self.status).pack(side="right")
-
-        self.video = ttk.Label(self.app_frame, anchor="center", text="Webcam preview", background="#18212c", foreground="white")
-        self.video.pack(fill="both", expand=True, padx=12, pady=(0, 10))
-
-        bottom = ttk.Frame(self.app_frame, padding=(12, 0, 12, 12))
-        bottom.pack(fill="x")
-        account_controls = ttk.Frame(self.app_frame, padding=(12, 0, 12, 8))
-        account_controls.pack(fill="x")
-        self.user_status = tk.StringVar(value="Not logged in")
-        ttk.Label(account_controls, textvariable=self.user_status).pack(side="left", padx=(0, 12))
-        self.admin_buttons = []
-        for title, command in (("Create Account", self.create_account), ("Delete Face", self.delete_face)):
-            btn = ttk.Button(account_controls, text=title, command=command)
-            btn.pack(side="left", padx=3)
-            self.admin_buttons.append(btn)
-        ttk.Button(account_controls, text="Change Password", command=self.change_password).pack(side="left", padx=3)
-        ttk.Button(account_controls, text="Logout", command=self.logout).pack(side="right", padx=3)
-
-        self.people = tk.StringVar()
-        self.refresh_people()
-        ttk.Label(bottom, textvariable=self.people).pack(anchor="w")
-        ttk.Label(bottom, text="Recent events:").pack(anchor="w")
-        self.event_box = tk.Text(bottom, height=7, state="disabled", font=("Consolas", 9))
-        self.event_box.pack(fill="x")
+        self.camera_job = None
+        self.current_user = None
+        self.selected_user = None
+        root.title("Facial Authentication")
+        root.geometry("850x700")
+        root.minsize(730, 590)
         root.protocol("WM_DELETE_WINDOW", self.close)
-        self.show_login()
-        root.after(30, self.tick)
+        self.show_accounts()
 
-    def load_accounts(self):
-        if ACCOUNTS_PATH.exists():
-            with ACCOUNTS_PATH.open("r", encoding="utf-8") as f:
-                data = json.load(f)
-            if not isinstance(data, dict):
-                raise ValueError("accounts.json is invalid")
-            return data
-        # Starter credentials for a local demonstration; change on first login.
-        accounts = {"root": {"role": "admin", **hash_password("toor"), "change_required": True}}
-        self.save_accounts(accounts)
-        return accounts
+    def page(self, title):
+        self.stop_camera()
+        if self.screen is not None:
+            self.screen.destroy()
+        self.screen = ttk.Frame(self.root, padding=20)
+        self.screen.pack(fill="both", expand=True)
+        ttk.Label(self.screen, text=title, font=("Segoe UI", 18, "bold")).pack(pady=(0, 12))
 
-    def save_accounts(self, accounts=None):
-        data = self.accounts if accounts is None else accounts
-        tmp = ACCOUNTS_PATH.with_suffix(".json.tmp")
-        with tmp.open("w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2)
-        os.replace(tmp, ACCOUNTS_PATH)
+    @staticmethod
+    def button(parent, text, command, **options):
+        button = ttk.Button(parent, text=text, command=command)
+        button.pack(**options)
+        return button
 
-    def send_security_event(self, event, **details):
-        payload = {"event": event, "timestamp": datetime.now().astimezone().isoformat(),
-                   "session_id": self.session_id, **details}
+    def show_accounts(self):
+        self.current_user = self.selected_user = None
+        self.page("Facial Authentication")
+        ttk.Label(self.screen, text="Select Account").pack(pady=(0, 12))
+        names = sorted(self.auth.accounts, key=lambda name: (not self.auth.is_admin(name), name.casefold()))
+        picker = ttk.Frame(self.screen)
+        picker.pack()
+        if len(names) > 8:
+            canvas = tk.Canvas(picker, highlightthickness=0, borderwidth=0)
+            scrollbar = ttk.Scrollbar(picker, orient="vertical", command=canvas.yview)
+            canvas.configure(yscrollcommand=scrollbar.set)
+            canvas.pack(side="left")
+            scrollbar.pack(side="right", fill="y")
+            users = ttk.Frame(canvas)
+            canvas.create_window(0, 0, window=users, anchor="nw")
+
+            def size_picker(_event):
+                canvas.configure(width=users.winfo_reqwidth(), scrollregion=canvas.bbox("all"))
+
+            users.bind("<Configure>", size_picker)
+        else:
+            users = picker
+
+        for name in names:
+            label = "Admin" if name == "root" and self.auth.is_admin(name) else name
+            button = self.button(users, label, lambda username=name: self.select_account(username),
+                                 fill="x", ipadx=16, ipady=6, pady=3)
+            button.configure(width=32)
+            if len(names) > 8:
+                button.bind("<FocusIn>", lambda event: canvas.yview_moveto(
+                    max(0, event.widget.winfo_y() - 6) / users.winfo_height()))
+
+        self.button(self.screen, "+ Add User", self.add_user, pady=(14, 0))
+
+    def select_account(self, username):
+        self.selected_user = username
+        if self.auth.is_admin(username):
+            self.show_password()
+        else:
+            self.show_methods()
+
+    def show_methods(self):
+        self.page(self.selected_user)
+        ttk.Label(self.screen, text="Choose Login Method").pack(pady=10)
+        face = self.button(self.screen, "Face ID", self.face_login, pady=4, ipadx=25)
+        if self.auth.face_id_locked(self.selected_user):
+            face.state(["disabled"])
+            ttk.Label(self.screen, text=LOCKED_MESSAGE, wraplength=500).pack(pady=6)
+        self.button(self.screen, "Password", self.show_password, pady=4, ipadx=25)
+        self.button(self.screen, "Back", self.show_accounts, pady=4)
+
+    def ask_secret(self, title, prompt):
+        return simpledialog.askstring(title, prompt, show="*", parent=self.root)
+
+    def show_password(self):
+        username = self.selected_user
+        admin = self.auth.is_admin(username)
+        self.page("Administrator Login" if admin else f"Password Login — {username}")
+        ttk.Label(self.screen, text="Password").pack()
+        entry = ttk.Entry(self.screen, show="*", width=32)
+        entry.pack(pady=8)
+        entry.focus_set()
+        status = ttk.Label(self.screen)
+        status.pack(pady=4)
+
+        def submit(_event=None):
+            password = entry.get()
+            entry.delete(0, "end")
+            if not self.auth.check_password(username, password):
+                status.configure(text="Incorrect password.")
+                return
+            if self.auth.accounts[username].get("change_required"):
+                if not self.change_temporary_password(username, password):
+                    status.configure(text="Set a new password to continue.")
+                    return
+            try:
+                self.auth.clear_face_failures(username)
+            except OSError:
+                messagebox.showwarning("Face ID", "Could not save the Face ID reset.", parent=self.root)
+            self.current_user = username
+            self.dashboard()
+
+        entry.bind("<Return>", submit)
+        self.button(self.screen, "Sign In", submit, pady=4)
+        self.button(self.screen, "Back", self.show_accounts if admin else self.show_methods, pady=4)
+
+    def new_password(self, title):
+        password = self.ask_secret(title, "Password (at least 8 characters)")
+        if password is None:
+            return None
+        confirmation = self.ask_secret(title, "Confirm password")
+        if confirmation is None:
+            return None
+        return password, confirmation
+
+    def change_temporary_password(self, username, old_password):
+        credentials = self.new_password("Replace Temporary Password")
+        if credentials is None:
+            return False
         try:
-            self.sender.sendto(json.dumps(payload).encode("utf-8"), UDP_ADDRESS)
-        except OSError as exc:
-            if hasattr(self, "event_box"):
-                self.append_event(f"UDP error: {exc}")
-
-    def build_login(self):
-        box = self.login_frame
-        ttk.Label(box, text="Facial Authentication — Account Login", font=("Segoe UI", 19, "bold")).pack(pady=(60, 20))
-        ttk.Label(box, text="Username").pack(anchor="center")
-        self.login_username = tk.StringVar()
-        ttk.Entry(box, textvariable=self.login_username, width=35).pack(pady=(2, 12))
-        ttk.Label(box, text="Password").pack(anchor="center")
-        self.login_password = tk.StringVar()
-        pwd_entry = ttk.Entry(box, textvariable=self.login_password, show="*", width=35)
-        pwd_entry.pack(pady=(2, 15))
-        pwd_entry.bind("<Return>", lambda _e: self.login())
-        ttk.Button(box, text="Login", command=self.login).pack()
-        ttk.Label(box, text="New accounts are created by the administrator.").pack(pady=14)
-
-    def show_login(self):
-        self.app_frame.pack_forget()
-        self.login_password.set("")
-        self.login_frame.pack(fill="both", expand=True)
-
-    def login(self):
-        username = self.login_username.get().strip()
-        password = self.login_password.get()
-        record = self.accounts.get(username)
-        success = bool(record and verify_password(password, record))
-        self.send_security_event("login_attempt", username=username, result="success" if success else "failure")
-        self.login_password.set("")
-        if not success:
-            messagebox.showerror("Login failed", "Incorrect username or password")
-            return
-        self.current_user = username
-        self.login_frame.pack_forget()
-        self.app_frame.pack(fill="both", expand=True)
-        self.user_status.set(f"Signed in: {username} ({record.get('role', 'user')})")
-        for btn in self.admin_buttons:
-            btn.configure(state="normal" if self.is_admin() else "disabled")
-        if record.get("change_required"):
-            messagebox.showwarning("Change default password", "The root/toor password is only for initial setup. Please change it now.")
-            self.change_password(force=True)
-
-    def is_admin(self):
-        return bool(self.current_user and self.accounts.get(self.current_user, {}).get("role") == "admin")
+            self.auth.replace_temporary_password(username, old_password, *credentials)
+        except (ValueError, OSError) as exc:
+            messagebox.showerror("Password", str(exc), parent=self.root)
+            return False
+        return True
 
     def logout(self):
+        self.auth.send_security_event("logout", username=self.current_user)
+        self.show_accounts()
+
+    def dashboard(self):
         if self.current_user is None:
             return
-        self.stop()
-        self.auto_log.set(False)
-        self.send_security_event("logout", username=self.current_user)
-        self.current_user = None
-        self.show_login()
+        username = self.current_user
+        admin = self.auth.is_admin(username)
+        self.page("Administrator Dashboard" if admin else f"Welcome, {username}")
+        screen = self.screen
+        controls = ttk.Frame(screen)
+        controls.pack(fill="x", pady=(0, 8))
+        self.button(controls, "Logout", self.logout, side="right")
+        if admin:
+            self.button(controls, "Add User", self.add_user, side="left", padx=(0, 6))
+            self.button(controls, "Delete User", self.delete_user, side="left", padx=(0, 6))
+            self.button(controls, "Face Recognition Test", self.diagnostics, side="left", padx=(0, 6))
+        statistics = ttk.Label(screen)
+        if admin:
+            statistics.pack(anchor="w", pady=6)
+        ttk.Label(screen, text="Facial Authentication History").pack(anchor="w", pady=(8, 4))
+        panel = ttk.Frame(screen)
+        panel.pack(fill="both", expand=True)
+        columns = ("Timestamp", "Result", "Similarity", "Liveness")
+        if admin:
+            columns = ("Account", *columns)
+        table = ttk.Treeview(panel, columns=columns, show="headings")
+        scrollbar = ttk.Scrollbar(panel, orient="vertical", command=table.yview)
+        table.configure(yscrollcommand=scrollbar.set)
+        table.pack(side="left", fill="both", expand=True)
+        scrollbar.pack(side="right", fill="y")
+        for column in columns:
+            table.heading(column, text=column)
+            table.column(column, width=170 if column == "Timestamp" else 108, anchor="w")
 
-    def change_password(self, force=False):
-        if self.current_user is None:
-            return
-        current = simpledialog.askstring("Change Password", "Current password:", show="*", parent=self.root)
-        if current is None or not verify_password(current, self.accounts[self.current_user]):
-            messagebox.showerror("Password", "Current password was incorrect or change canceled")
-            return
-        new = simpledialog.askstring("Change Password", "New password (at least 8 characters):", show="*", parent=self.root)
-        if not new or len(new) < 8:
-            messagebox.showwarning("Password", "Password must be at least 8 characters")
-            return
-        confirm = simpledialog.askstring("Change Password", "Confirm new password:", show="*", parent=self.root)
-        if new != confirm:
-            messagebox.showwarning("Password", "Passwords did not match")
-            return
-        self.accounts[self.current_user].update(hash_password(new))
-        self.accounts[self.current_user]["change_required"] = False
-        self.save_accounts()
-        self.send_security_event("password_changed", username=self.current_user)
-        messagebox.showinfo("Password", "Password changed successfully")
+        status = ttk.Label(screen)
+        status.pack(anchor="w", pady=4)
 
-    def create_account(self):
-        if not self.is_admin():
+        def refresh():
+            refresh_button.state(["disabled"])
+            status.configure(text="Loading history…")
+            future = Future()
+
+            def load():
+                try:
+                    future.set_result(read_dashboard(username, admin))
+                except (OSError, ValueError, TypeError, KeyError) as exc:
+                    future.set_exception(exc)
+
+            def show():
+                if self.screen is not screen:
+                    return
+                if not future.done():
+                    screen.after(50, show)
+                    return
+                refresh_button.state(["!disabled"])
+                try:
+                    rows, counts = future.result()
+                except (OSError, ValueError, TypeError, KeyError) as exc:
+                    status.configure(text=f"Could not load history: {exc}")
+                    return
+                table.delete(*table.get_children())
+                for row in rows:
+                    table.insert("", "end", values=row)
+                status.configure(text="" if rows else "No Face ID attempts recorded.")
+                if counts is not None:
+                    statistics.configure(text=(
+                        f"Total attempts {counts['total_attempts']}    "
+                        f"Successful {counts['successful_attempts']}    "
+                        f"Failed {counts['failed_attempts']}    "
+                        f"Success rate {counts['success_rate']:.1%}"
+                    ))
+
+            Thread(target=load, daemon=True).start()
+            screen.after(50, show)
+
+        refresh_button = self.button(screen, "Refresh", refresh, anchor="w")
+        refresh_button.state(["disabled"])
+        # Allow the monitor to append the most recent UDP event before reading.
+        screen.after(250, refresh)
+
+    def add_user(self):
+        back = self.dashboard if self.auth.is_admin(self.current_user) else self.show_accounts
+        admin_password = self.ask_secret("Add User", "Administrator password")
+        if admin_password is None:
             return
-        username = simpledialog.askstring("Create Account", "New username (letters, digits, _ or -):", parent=self.root)
+        actor = self.auth.authorize_admin(admin_password)
+        if actor is None:
+            messagebox.showerror("Access denied", "Administrator authorization is required.",
+                                 parent=self.root)
+            return
+        username = simpledialog.askstring("Add User", "New username", parent=self.root)
         if username is None:
             return
         username = username.strip()
-        if not re.fullmatch(r"[A-Za-z0-9_-]{1,32}", username) or username in self.accounts:
-            messagebox.showwarning("Create Account", "Invalid or existing username")
+        try:
+            self.auth.validate_username(username)
+            credentials = self.new_password("Add User")
+            if credentials is None:
+                return
+            self.auth.validate_password(*credentials)
+        except ValueError as exc:
+            messagebox.showerror("Add User", str(exc), parent=self.root)
             return
-        password = simpledialog.askstring("Create Account", "Password (at least 8 characters):", show="*", parent=self.root)
-        if not password or len(password) < 8:
-            messagebox.showwarning("Create Account", "Password must be at least 8 characters")
-            return
-        confirm = simpledialog.askstring("Create Account", "Confirm password:", show="*", parent=self.root)
-        if password != confirm:
-            messagebox.showwarning("Create Account", "Passwords do not match")
-            return
-        self.accounts[username] = {"role": "user", **hash_password(password), "change_required": False}
-        self.save_accounts()
-        self.send_security_event("account_created", actor=self.current_user, username=username)
-        self.append_event(f"Account created: {username}")
-        messagebox.showinfo("Create Account", f"Created account {username}")
 
-    def delete_face(self):
-        if not self.is_admin():
+        def save():
+            try:
+                self.auth.create_account(actor, username, *credentials, self.frame, self.faces)
+            except (ValueError, OSError, cv2.error) as exc:
+                messagebox.showerror("Enrollment", str(exc), parent=self.root)
+                return
+            if self.current_user:
+                self.logout()
+            else:
+                self.show_accounts()
+
+        self.open_camera(f"Enroll Face ID — {username}", "enroll", back, "Cancel",
+                         "Save Face", save)
+
+    def delete_user(self):
+        actor = self.current_user
+        if not self.auth.is_admin(actor):
             return
-        self.load_faces()
-        self.refresh_people()
-        if not self.enrolled:
-            messagebox.showinfo("Delete Face", "No enrolled faces found")
+        users = sorted(name for name in self.auth.accounts if not self.auth.is_admin(name))
+        if not users:
+            messagebox.showinfo("Delete User", "No regular accounts to delete.", parent=self.root)
             return
         dialog = tk.Toplevel(self.root)
-        dialog.title("Delete Enrolled Face")
-        dialog.geometry("350x170")
+        dialog.title("Delete User")
         dialog.transient(self.root)
         dialog.grab_set()
-        ttk.Label(dialog, text="Choose the enrolled face to delete:").pack(pady=(15, 8))
-        chosen = tk.StringVar(value=next(iter(self.enrolled)))
-        ttk.Combobox(dialog, textvariable=chosen, values=list(self.enrolled), state="readonly").pack(pady=5)
-        def confirm_delete():
-            name = chosen.get()
-            matching = [p for p in FACES.glob("*_face.npy")
-                        if p.stem.removesuffix("_face").replace("_", " ").title() == name]
-            if not matching:
-                messagebox.showerror("Delete Face", "Face file not found", parent=dialog)
-                return
-            if not messagebox.askyesno("Delete Face", f"Permanently delete {name}'s enrolled face?", parent=dialog):
+        ttk.Label(dialog, text="Select an account to delete").pack(padx=20, pady=8)
+        selected = ttk.Combobox(dialog, values=users, state="readonly")
+        selected.current(0)
+        selected.pack(padx=20, pady=8)
+
+        def confirm():
+            user = selected.get()
+            if not messagebox.askyesno("Delete User", f"Delete {user} and their face enrollment?",
+                                       parent=dialog):
                 return
             try:
-                for file in matching:
-                    file.unlink()
-                self.load_faces()
-                self.refresh_people()
-                if self.mode == "recognize" and not self.enrolled:
-                    self.stop()
-                self.send_security_event("face_deleted", actor=self.current_user, identity=name)
-                self.append_event(f"Face deleted: {name}")
-                dialog.destroy()
+                self.auth.delete_account(actor, user)
             except OSError as exc:
-                messagebox.showerror("Delete Face", str(exc), parent=dialog)
-        ttk.Button(dialog, text="Delete Selected Face", command=confirm_delete).pack(pady=12)
-
-    def load_faces(self):
-        self.enrolled.clear()
-        for path in sorted(FACES.glob("*_face.npy")):
-            name = path.stem.removesuffix("_face").replace("_", " ").title()
-            self.enrolled[name] = np.load(path, allow_pickle=False)
-
-    def refresh_people(self):
-        self.people.set("Enrolled: " + (", ".join(self.enrolled) or "none"))
-
-    def append_event(self, message):
-        self.event_box.configure(state="normal")
-        self.event_box.insert("end", message + "\n")
-        self.event_box.see("end")
-        self.event_box.configure(state="disabled")
-
-    def start(self, mode):
-        if self.current_user is None or (mode == "enroll" and not self.is_admin()):
-            return
-        if mode == "recognize" and not self.enrolled:
-            messagebox.showinfo("No faces", "Please enroll at least one face first.")
-            return
-        if self.cap is None:
-            # CAP_DSHOW avoids some Windows camera-backend issues; fall back to default.
-            self.cap = cv2.VideoCapture(0, cv2.CAP_DSHOW)
-            if not self.cap.isOpened():
-                self.cap.release()
-                self.cap = cv2.VideoCapture(0)
-            if not self.cap.isOpened():
-                self.cap.release()
-                self.cap = None
-                messagebox.showerror("Webcam", "Cannot access webcam. Close other apps that may be using it.")
+                messagebox.showerror("Delete User", str(exc), parent=dialog)
                 return
-            self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
-            self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
-        self.mode = mode
-        self.last_auto_log = 0.0
-        self.status.set("Enrollment: show exactly one face" if mode == "enroll" else "Recognition running")
+            dialog.destroy()
+            self.dashboard()
 
-    def stop(self):
-        self.mode = "stopped"
-        self.frame = None
-        self.faces = None
-        self.results = []
+        self.button(dialog, "Delete User", confirm, pady=8)
+        self.button(dialog, "Cancel", dialog.destroy, pady=(0, 8))
+
+    def face_login(self):
+        if self.auth.is_admin(self.selected_user) or self.auth.face_id_locked(self.selected_user):
+            return
+        self.deadline = None
+        self.samples = []
+        self.retry_until = 0
+        self.open_camera(f"Face ID Authentication — {self.selected_user}", "authentication",
+                         self.show_methods, "Cancel")
+
+    def diagnostics(self):
+        if self.auth.is_admin(self.current_user):
+            self.open_camera("Face Recognition Test", "diagnostic", self.dashboard, "Back",
+                             "Log Attempt", self.log_diagnostic)
+
+    def log_diagnostic(self):
+        sent = self.auth.log_attempt(self.results, mode="diagnostic", actor=self.current_user)
+        self.camera_status.configure(text="Logged diagnostic attempt." if sent else "Could not send event.")
+
+    def open_camera(self, title, mode, back, back_label, action_label=None, action=None):
+        self.page(title)
+        self.mode = mode
+        controls = ttk.Frame(self.screen)
+        controls.pack(side="bottom", pady=8)
+        self.camera_action = None
+        if action is not None:
+            self.camera_action = self.button(controls, action_label, action, side="left", padx=5)
+            self.camera_action.state(["disabled"])
+        self.button(controls, back_label, back, side="left", padx=5)
+        self.camera_status = ttk.Label(self.screen, anchor="center")
+        self.camera_status.pack(side="bottom", fill="x", pady=4)
+        self.video = ttk.Label(self.screen, text="Opening camera…", anchor="center")
+        self.video.pack(fill="both", expand=True)
+        self.cap = cv2.VideoCapture(0, cv2.CAP_DSHOW if sys.platform == "win32" else cv2.CAP_ANY)
+        if not self.cap.isOpened():
+            self.cap.release()
+            self.cap = cv2.VideoCapture(0)
+        if not self.cap.isOpened():
+            self.stop_camera()
+            self.video.configure(text="Camera unavailable")
+            self.camera_status.configure(text="Could not open the webcam.")
+            return
+        self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
+        self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
+        self.camera_job = self.root.after(30, self.tick)
+
+    def stop_camera(self):
+        if self.camera_job is not None:
+            self.root.after_cancel(self.camera_job)
+            self.camera_job = None
         if self.cap is not None:
             self.cap.release()
             self.cap = None
-        self.video.configure(image="", text="Webcam stopped")
-        self.video.image = None
-        self.status.set("Camera stopped")
+        self.frame, self.faces, self.results = None, (), []
 
-    def save_face(self):
-        if not self.is_admin():
-            return
-        if self.mode != "enroll" or self.frame is None or self.faces is None or len(self.faces) != 1:
-            messagebox.showinfo("Enrollment", "Select Enroll Mode and show exactly one face before saving.")
-            return
-        name = self.name.get().strip()
-        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 _-]{0,49}", name):
-            messagebox.showwarning("Name", "Enter a name using letters, numbers, spaces, _ or - (max 50 chars).")
-            return
-        filename = re.sub(r"[ -]+", "_", name).strip("_") + "_face.npy"
-        target = FACES / filename
-        if target.exists() and not messagebox.askyesno("Overwrite", f"Replace enrollment for {name}?"):
-            return
-        try:
-            FACES.mkdir(parents=True, exist_ok=True)
-            aligned = self.recognizer.alignCrop(self.frame, self.faces[0])
-            features = self.recognizer.feature(aligned)
-            np.save(target, features)
-            self.load_faces()
-            self.refresh_people()
-            self.append_event(f"Enrolled {name}: {target.name}")
-            self.send_security_event("face_enrolled", actor=self.current_user, identity=name)
-            self.status.set(f"Enrolled {name}")
-        except cv2.error as exc:
-            messagebox.showerror("Enrollment error", str(exc))
+    def process_login_frame(self, now):
+        count = len(self.faces)
+        if count != 1:
+            self.deadline = None
+            self.samples.clear()
+        if count > 1:
+            return FACE_WARNING
+        if now < self.retry_until:
+            return RETRY_MESSAGE
+        if count == 0:
+            return "Look at the camera."
+        if self.deadline is None:
+            self.deadline = now + COUNTDOWN_SECONDS
+        remaining = self.deadline - now
+        if remaining > 0:
+            return f"Look at the camera    {math.ceil(remaining)}"
+        self.samples.append(self.auth.analyze_face(self.frame, self.faces[0], self.selected_user))
+        if len(self.samples) < SAMPLE_COUNT:
+            return "Verifying…"
 
-    def log_attempt(self):
-        if self.current_user is None:
-            return
-        if self.mode != "recognize" or not self.results:
-            self.status.set("No visible recognized/unknown faces to log")
-            return
-        self.attempt_id += 1
-        timestamp = datetime.now().astimezone().isoformat()
-        for result in self.results:
-            event = {
-                "session_id": self.session_id,
-                "attempt_id": self.attempt_id,
-                "timestamp": timestamp,
-                "event": "recognition_attempt",
-                "face_count": len(self.results),
-                "threshold": THRESHOLD,
-                "logged_by": self.current_user,
-                **result,
-            }
-            payload = json.dumps(event, separators=(",", ":"))
+        result = evaluate_samples(self.samples)
+        if result["result"] == "recognized":
             try:
-                self.sender.sendto(payload.encode("utf-8"), UDP_ADDRESS)
-                self.append_event(f"#{self.attempt_id} {result['result']} "
-                                  f"{result['identity'] or 'Unknown'} score={result['similarity']:.3f}")
-            except OSError as exc:
-                self.append_event(f"UDP send failed: {exc}")
-        # Drain packets so loopback listener does not accumulate unread datagrams.
-        if self.receiver:
-            while True:
-                try:
-                    self.receiver.recvfrom(65535)
-                except (BlockingIOError, OSError):
-                    break
-        self.status.set(f"Logged attempt #{self.attempt_id} via UDP :5005")
+                self.auth.clear_face_failures(self.selected_user)
+            except OSError:
+                print("Could not save the Face ID reset.", flush=True)
+            self.auth.log_attempt([result], mode="authentication", requested_user=self.selected_user)
+            self.current_user = self.selected_user
+            self.dashboard()
+            return ""
+        try:
+            self.auth.record_face_failure(self.selected_user)
+        except OSError:
+            print("Could not save the Face ID failure count.", flush=True)
+        self.auth.log_attempt([result], mode="authentication", requested_user=self.selected_user)
+        if self.auth.face_id_locked(self.selected_user):
+            self.show_methods()
+            return ""
+        self.deadline = None
+        self.samples.clear()
+        self.retry_until = time.monotonic() + 1.2
+        return RETRY_MESSAGE
 
     def tick(self):
+        self.camera_job = None
+        self.frame, self.faces, self.results = None, (), []
+        if self.camera_action is not None:
+            self.camera_action.state(["disabled"])
         try:
-            if self.current_user is not None and self.cap is not None and self.mode != "stopped":
-                ok, frame = self.cap.read()
-                if ok:
-                    self.frame = frame
-                    h, w = frame.shape[:2]
-                    self.detector.setInputSize((w, h))
-                    _, self.faces = self.detector.detect(frame)
-                    preview = frame.copy()
-                    self.results = []
-                    if self.faces is not None:
-                        for index, face in enumerate(self.faces, start=1):
-                            x, y, fw, fh = map(int, face[:4])
-                            if self.mode == "enroll":
-                                label, color = "Face detected", (0, 255, 0)
-                            else:
-                                aligned = self.recognizer.alignCrop(frame, face)
-                                features = self.recognizer.feature(aligned)
-                                scores = {name: float(self.recognizer.match(ref, features,
-                                    cv2.FaceRecognizerSF_FR_COSINE)) for name, ref in self.enrolled.items()}
-                                best_name = max(scores, key=scores.get)
-                                score = scores[best_name]
-                                recognized = score >= THRESHOLD
-                                identity = best_name if recognized else None
-                                label = f"{identity or 'Unknown'} | {score:.3f}"
-                                color = (0, 255, 0) if recognized else (0, 0, 255)
-                                self.results.append({"face_index": index,
-                                                     "result": "recognized" if recognized else "unknown",
-                                                     "identity": identity, "similarity": round(score, 4),
-                                                     "bbox": [x, y, fw, fh]})
-                            cv2.rectangle(preview, (x, y), (x + fw, y + fh), color, 2)
-                            cv2.putText(preview, label, (max(0, x), max(20, y - 10)),
-                                        cv2.FONT_HERSHEY_SIMPLEX, 0.65, color, 2)
-                    if self.mode == "recognize" and self.auto_log.get() and self.results:
-                        now = time.monotonic()
-                        if now - self.last_auto_log >= 2.0:
-                            self.last_auto_log = now
-                            self.log_attempt()
-                    # Display BGR OpenCV frames in Tkinter via Pillow.
-                    rgb = cv2.cvtColor(preview, cv2.COLOR_BGR2RGB)
-                    img = Image.fromarray(rgb)
-                    available_w = max(320, self.video.winfo_width() - 12)
-                    available_h = max(240, self.video.winfo_height() - 12)
-                    img.thumbnail((available_w, available_h), Image.Resampling.LANCZOS)
-                    photo = ImageTk.PhotoImage(img)
-                    self.video.configure(image=photo, text="")
-                    self.video.image = photo
-                else:
-                    self.status.set("Could not read webcam frame")
-        except (cv2.error, ValueError, KeyError) as exc:
-            self.status.set(f"Processing error: {exc}")
-        self.root.after(30, self.tick)
+            ok, frame = self.cap.read()
+            if not ok:
+                self.video.configure(image="", text="Camera frame unavailable")
+                if self.mode == "authentication":
+                    self.process_login_frame(time.monotonic())
+                self.camera_status.configure(text="Could not read webcam frame.")
+                return
+            self.frame = frame
+            self.faces = self.auth.detect(frame)
+            if self.mode == "authentication":
+                status = self.process_login_frame(time.monotonic())
+                if self.cap is None:
+                    return
+                self.camera_status.configure(text=status)
+                preview = frame
+            else:
+                preview = self.annotate(frame)
+            img = Image.fromarray(cv2.cvtColor(preview, cv2.COLOR_BGR2RGB))
+            img.thumbnail((max(320, self.video.winfo_width()), max(240, self.video.winfo_height())))
+            self.video.image = ImageTk.PhotoImage(img)
+            self.video.configure(image=self.video.image, text="")
+        except (cv2.error, ValueError) as exc:
+            if self.mode == "authentication":
+                self.deadline = None
+                self.samples.clear()
+            self.camera_status.configure(text="Camera processing failed.")
+            print(f"Camera processing failed: {exc}", flush=True)
+        finally:
+            if self.cap is not None:
+                self.camera_job = self.root.after(30, self.tick)
+
+    def annotate(self, frame):
+        preview = frame.copy()
+        diagnostic = self.mode == "diagnostic"
+        if diagnostic:
+            self.results = [self.auth.analyze_face(frame, face) for face in self.faces]
+            if self.results:
+                self.camera_action.state(["!disabled"])
+        else:
+            count = len(self.faces)
+            self.camera_status.configure(text=FACE_WARNING if count > 1 else "Show exactly one face.")
+            if count == 1:
+                self.camera_action.state(["!disabled"])
+        for index, face in enumerate(self.faces):
+            x, y, w, h = map(int, face[:4])
+            color = (0, 255, 0)
+            cv2.rectangle(preview, (x, y), (x + w, y + h), color, 2)
+            if diagnostic:
+                result = self.results[index]
+                lines = (f"{result['identity'] or 'Unknown'} | Similarity: {display_score(result['similarity'])}",
+                         f"Liveness: {result['liveness'].upper()} | Score: {display_score(result['liveness_score'])}")
+                for row, line in enumerate(lines):
+                    cv2.putText(preview, line, (max(0, x), max(22, y - 30) + 22 * row),
+                                cv2.FONT_HERSHEY_SIMPLEX, 0.6, color, 2)
+        return preview
 
     def close(self):
-        self.stop()
-        self.sender.close()
-        if self.receiver:
-            self.receiver.close()
+        self.stop_camera()
+        self.auth.sender.close()
         self.root.destroy()
 
 
-if __name__ == "__main__":
-    app = tk.Tk()
+def main():
+    root = tk.Tk()
     try:
-        FaceGUI(app)
-        app.mainloop()
-    except Exception as exc:
-        messagebox.showerror("Startup error", str(exc))
-        app.destroy()
+        gui = FaceGUI(root)
+    except (OSError, ValueError) as exc:
+        messagebox.showerror("Startup error", str(exc), parent=root)
+        root.destroy()
+        return 1
+    try:
+        root.mainloop()
+    except KeyboardInterrupt:
+        if root.winfo_exists():
+            gui.close()
+        return 130
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

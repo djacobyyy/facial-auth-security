@@ -14,13 +14,14 @@ from tkinter import ttk, messagebox
 import cv2
 import numpy as np
 from PIL import Image, ImageTk
+from liveness import LivenessDetector
 
 BASE = Path(__file__).resolve().parent
 # Models live in models/ and enrolled faces in faces/ (shared with face_recognition.py).
 MODELS = BASE / "models"
 FACES = BASE / "faces"
 THRESHOLD = 0.363  # OpenCV's SFace reference cosine threshold (matches webcam-project/face_recognition.py)
-UDP_PORT = 5006  # recognition events; face_detection.py uses 5005
+UDP_PORT = 5005  # security_monitor.py listens here; this GUI only sends
 UDP_ADDRESS = ("127.0.0.1", UDP_PORT)
 
 # ---- Theme -----------------------------------------------------------------
@@ -60,11 +61,12 @@ class FaceGUI:
         root.geometry("1200x760")
         root.minsize(1000, 700)
         root.configure(bg=BG)
-        for model in ("yunet.onnx", "sface.onnx"):
+        for model in ("yunet.onnx", "sface.onnx", "MiniFASNetV2.onnx"):
             if not (MODELS / model).is_file():
                 raise FileNotFoundError(f"Missing {model}; looked in folder: {MODELS}")
         self.detector = cv2.FaceDetectorYN.create(str(MODELS / "yunet.onnx"), "", (320, 320), 0.9)
         self.recognizer = cv2.FaceRecognizerSF.create(str(MODELS / "sface.onnx"), "")
+        self.liveness_detector = LivenessDetector(MODELS / "MiniFASNetV2.onnx")
         self.enrolled = {}
         self.load_faces()
         self.cap = None
@@ -76,16 +78,6 @@ class FaceGUI:
         self.attempt_id = 0
         self.last_auto_log = 0.0
         self.sender = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        self.receiver = None
-        try:
-            self.receiver = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            self.receiver.bind(UDP_ADDRESS)
-            self.receiver.setblocking(False)
-        except OSError as exc:
-            if self.receiver:
-                self.receiver.close()
-            self.receiver = None
-            messagebox.showwarning("UDP listener", f"Could not bind UDP port {UDP_PORT}: {exc}\nOutgoing UDP logging will still work if another listener is using the port.")
 
         self.setup_style()
         self.build_ui()
@@ -328,6 +320,8 @@ class FaceGUI:
         elif len(results) > 1:
             known = sum(1 for r in results if r["result"] == "recognized")
             self.set_banner(f"Multiple faces ({len(results)}) — {known} recognized", WARN, NEUTRAL_BG)
+        elif results[0]["result"] == "spoof":
+            self.set_banner("⚠ Spoof detected — liveness check failed", WARN, NEUTRAL_BG)
         elif results[0]["result"] == "recognized":
             r = results[0]
             self.set_banner(f"✓ Access granted — {r['identity']} ({r['similarity']:.2f})", SUCCESS, SUCCESS_BG)
@@ -441,13 +435,6 @@ class FaceGUI:
                                   f"{result['identity'] or 'Unknown'} score={result['similarity']:.3f}")
             except OSError as exc:
                 self.append_event(f"UDP send failed: {exc}")
-        # Drain packets so loopback listener does not accumulate unread datagrams.
-        if self.receiver:
-            while True:
-                try:
-                    self.receiver.recvfrom(65535)
-                except (BlockingIOError, OSError):
-                    break
         self.show_msg(self.log_msg, f"Logged attempt #{self.attempt_id}", SUCCESS)
         self.status.set(f"Logged attempt #{self.attempt_id} via UDP :{UDP_PORT}")
 
@@ -504,13 +491,29 @@ class FaceGUI:
                                     cv2.FaceRecognizerSF_FR_COSINE)) for name, ref in self.enrolled.items()}
                                 best_name = max(scores, key=scores.get)
                                 score = scores[best_name]
-                                recognized = score >= THRESHOLD
-                                identity = best_name if recognized else None
-                                label = f"{identity or 'Unknown'}  {score:.2f}"
-                                color = bgr(SUCCESS) if recognized else bgr(DANGER)
+                                recognition_pass = score >= THRESHOLD
+                                is_live, liveness_score = self.liveness_detector.predict(
+                                    frame, (x, y, fw, fh))
+                                identity = best_name if recognition_pass else None
+                                if not is_live:
+                                    result = "spoof"
+                                    label = f"SPOOF  {identity or 'Unknown'}  {score:.2f}"
+                                    color = bgr(WARN)
+                                elif recognition_pass:
+                                    result = "recognized"
+                                    label = f"{identity}  {score:.2f}  LIVE"
+                                    color = bgr(SUCCESS)
+                                else:
+                                    result = "unknown"
+                                    label = f"Unknown  {score:.2f}"
+                                    color = bgr(DANGER)
                                 self.results.append({"face_index": index,
-                                                     "result": "recognized" if recognized else "unknown",
-                                                     "identity": identity, "similarity": round(score, 4),
+                                                     "result": result,
+                                                     "identity": identity,
+                                                     "similarity": round(score, 4),
+                                                     "recognition_pass": recognition_pass,
+                                                     "liveness": "live" if is_live else "spoof",
+                                                     "liveness_score": round(liveness_score, 4),
                                                      "bbox": [x, y, fw, fh]})
                             self.draw_face(preview, x, y, fw, fh, label, color)
                     if self.mode == "recognize" and self.auto_log.get() and self.results:
@@ -535,8 +538,6 @@ class FaceGUI:
     def close(self):
         self.stop()
         self.sender.close()
-        if self.receiver:
-            self.receiver.close()
         self.root.destroy()
 
 
